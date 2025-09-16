@@ -9,12 +9,19 @@
 (define-constant ERR_TIMELOCK_NOT_EXPIRED (err u1007))
 (define-constant ERR_INVALID_SELECTOR (err u1008))
 (define-constant ERR_STORAGE_INCOMPATIBLE (err u1009))
+(define-constant ERR_ALREADY_VOTED (err u1010))
+(define-constant ERR_VOTING_ENDED (err u1011))
+(define-constant ERR_INSUFFICIENT_SIGNERS (err u1012))
+(define-constant ERR_QUORUM_NOT_REACHED (err u1013))
+(define-constant ERR_INVALID_SIGNER (err u1014))
 
 (define-data-var current-implementation principal CONTRACT_OWNER)
 (define-data-var upgrade-admin principal CONTRACT_OWNER)
 (define-data-var is-frozen bool false)
 (define-data-var upgrade-delay uint u144)
 (define-data-var contract-version uint u1)
+(define-data-var governance-threshold uint u3)
+(define-data-var voting-period uint u1008)
 
 (define-map proposed-upgrades
   { proposal-id: uint }
@@ -57,7 +64,29 @@
   }
 )
 
+(define-map authorized-signers
+  { signer: principal }
+  { is-active: bool, added-at: uint }
+)
+
+(define-map proposal-votes
+  { proposal-id: uint, voter: principal }
+  { vote-type: bool, voted-at: uint }
+)
+
+(define-map proposal-governance
+  { proposal-id: uint }
+  {
+    votes-for: uint,
+    votes-against: uint,
+    voting-ends-at: uint,
+    is-approved: bool,
+    total-signers: uint
+  }
+)
+
 (define-data-var next-proposal-id uint u1)
+(define-data-var total-signers uint u1)
 
 (define-read-only (get-current-implementation)
   (ok (var-get current-implementation))
@@ -77,6 +106,33 @@
 
 (define-read-only (get-upgrade-delay)
   (ok (var-get upgrade-delay))
+)
+
+(define-read-only (get-governance-threshold)
+  (ok (var-get governance-threshold))
+)
+
+(define-read-only (get-voting-period)
+  (ok (var-get voting-period))
+)
+
+(define-read-only (get-total-signers)
+  (ok (var-get total-signers))
+)
+
+(define-read-only (is-authorized-signer (signer principal))
+  (match (map-get? authorized-signers { signer: signer })
+    signer-info (ok (get is-active signer-info))
+    (ok false)
+  )
+)
+
+(define-read-only (get-proposal-governance (proposal-id uint))
+  (ok (map-get? proposal-governance { proposal-id: proposal-id }))
+)
+
+(define-read-only (get-vote (proposal-id uint) (voter principal))
+  (ok (map-get? proposal-votes { proposal-id: proposal-id, voter: voter }))
 )
 
 (define-read-only (get-proposal (proposal-id uint))
@@ -152,6 +208,69 @@
   )
 )
 
+(define-public (set-governance-threshold (new-threshold uint))
+  (begin
+    (asserts! (is-eq tx-sender (var-get upgrade-admin)) ERR_UNAUTHORIZED)
+    (asserts! (not (var-get is-frozen)) ERR_UPGRADE_FROZEN)
+    (asserts! (> new-threshold u0) ERR_INSUFFICIENT_SIGNERS)
+    (asserts! (<= new-threshold (var-get total-signers)) ERR_INSUFFICIENT_SIGNERS)
+    (var-set governance-threshold new-threshold)
+    (ok true)
+  )
+)
+
+(define-public (set-voting-period (new-period uint))
+  (begin
+    (asserts! (is-eq tx-sender (var-get upgrade-admin)) ERR_UNAUTHORIZED)
+    (asserts! (not (var-get is-frozen)) ERR_UPGRADE_FROZEN)
+    (var-set voting-period new-period)
+    (ok true)
+  )
+)
+
+(define-public (add-signer (new-signer principal))
+  (begin
+    (asserts! (is-eq tx-sender (var-get upgrade-admin)) ERR_UNAUTHORIZED)
+    (asserts! (not (var-get is-frozen)) ERR_UPGRADE_FROZEN)
+    (asserts! (is-none (map-get? authorized-signers { signer: new-signer })) ERR_ALREADY_VOTED)
+    
+    (map-set authorized-signers
+      { signer: new-signer }
+      { is-active: true, added-at: stacks-block-height }
+    )
+    
+    (var-set total-signers (+ (var-get total-signers) u1))
+    (ok true)
+  )
+)
+
+(define-public (remove-signer (signer principal))
+  (let (
+    (signer-info (unwrap! (map-get? authorized-signers { signer: signer }) ERR_INVALID_SIGNER))
+    (current-total (var-get total-signers))
+    (current-threshold (var-get governance-threshold))
+  )
+    (asserts! (is-eq tx-sender (var-get upgrade-admin)) ERR_UNAUTHORIZED)
+    (asserts! (not (var-get is-frozen)) ERR_UPGRADE_FROZEN)
+    (asserts! (get is-active signer-info) ERR_INVALID_SIGNER)
+    (asserts! (> current-total u1) ERR_INSUFFICIENT_SIGNERS)
+    
+    (map-set authorized-signers
+      { signer: signer }
+      { is-active: false, added-at: (get added-at signer-info) }
+    )
+    
+    (var-set total-signers (- current-total u1))
+    
+    (if (> current-threshold (- current-total u1))
+      (var-set governance-threshold (- current-total u1))
+      true
+    )
+    
+    (ok true)
+  )
+)
+
 (define-public (freeze-upgrades)
   (begin
     (asserts! (is-eq tx-sender (var-get upgrade-admin)) ERR_UNAUTHORIZED)
@@ -206,6 +325,44 @@
   )
 )
 
+(define-public (vote-on-proposal (proposal-id uint) (vote-for bool))
+  (let (
+    (proposal (unwrap! (map-get? proposed-upgrades { proposal-id: proposal-id }) ERR_UPGRADE_NOT_PROPOSED))
+    (governance-info (unwrap! (map-get? proposal-governance { proposal-id: proposal-id }) ERR_UPGRADE_NOT_PROPOSED))
+    (existing-vote (map-get? proposal-votes { proposal-id: proposal-id, voter: tx-sender }))
+    (signer-info (unwrap! (map-get? authorized-signers { signer: tx-sender }) ERR_INVALID_SIGNER))
+  )
+    (asserts! (get is-active signer-info) ERR_INVALID_SIGNER)
+    (asserts! (is-none existing-vote) ERR_ALREADY_VOTED)
+    (asserts! (<= stacks-block-height (get voting-ends-at governance-info)) ERR_VOTING_ENDED)
+    
+    (map-set proposal-votes
+      { proposal-id: proposal-id, voter: tx-sender }
+      { vote-type: vote-for, voted-at: stacks-block-height }
+    )
+    
+    (let (
+      (new-votes-for (if vote-for (+ (get votes-for governance-info) u1) (get votes-for governance-info)))
+      (new-votes-against (if vote-for (get votes-against governance-info) (+ (get votes-against governance-info) u1)))
+      (threshold (var-get governance-threshold))
+      (is-now-approved (>= new-votes-for threshold))
+    )
+      (map-set proposal-governance
+        { proposal-id: proposal-id }
+        {
+          votes-for: new-votes-for,
+          votes-against: new-votes-against,
+          voting-ends-at: (get voting-ends-at governance-info),
+          is-approved: is-now-approved,
+          total-signers: (get total-signers governance-info)
+        }
+      )
+      
+      (ok { approved: is-now-approved, votes-for: new-votes-for, votes-against: new-votes-against })
+    )
+  )
+)
+
 (define-public (propose-upgrade 
   (new-implementation principal)
   (storage-layout-hash (buff 32))
@@ -214,10 +371,13 @@
   (let (
     (proposal-id (var-get next-proposal-id))
     (current-impl (var-get current-implementation))
+    (voting-ends-at (+ stacks-block-height (var-get voting-period)))
+    (current-signers (var-get total-signers))
   )
-    (asserts! (is-eq tx-sender (var-get upgrade-admin)) ERR_UNAUTHORIZED)
+    (asserts! (unwrap-panic (is-authorized-signer tx-sender)) ERR_INVALID_SIGNER)
     (asserts! (not (var-get is-frozen)) ERR_UPGRADE_FROZEN)
     (asserts! (not (is-eq new-implementation current-impl)) ERR_SAME_IMPLEMENTATION)
+    (asserts! (> current-signers u0) ERR_INSUFFICIENT_SIGNERS)
     
     (map-set proposed-upgrades
       { proposal-id: proposal-id }
@@ -231,6 +391,17 @@
       }
     )
     
+    (map-set proposal-governance
+      { proposal-id: proposal-id }
+      {
+        votes-for: u0,
+        votes-against: u0,
+        voting-ends-at: voting-ends-at,
+        is-approved: false,
+        total-signers: current-signers
+      }
+    )
+    
     (var-set next-proposal-id (+ proposal-id u1))
     (ok proposal-id)
   )
@@ -239,13 +410,17 @@
 (define-public (execute-upgrade (proposal-id uint))
   (let (
     (proposal (unwrap! (map-get? proposed-upgrades { proposal-id: proposal-id }) ERR_UPGRADE_NOT_PROPOSED))
+    (governance-info (unwrap! (map-get? proposal-governance { proposal-id: proposal-id }) ERR_UPGRADE_NOT_PROPOSED))
     (current-impl (var-get current-implementation))
     (time-elapsed (- stacks-block-height (get proposed-at proposal)))
     (required-delay (var-get upgrade-delay))
     (new-version (+ (var-get contract-version) u1))
+    (signer-info (unwrap! (map-get? authorized-signers { signer: tx-sender }) ERR_INVALID_SIGNER))
   )
-    (asserts! (is-eq tx-sender (var-get upgrade-admin)) ERR_UNAUTHORIZED)
+    (asserts! (get is-active signer-info) ERR_INVALID_SIGNER)
     (asserts! (not (var-get is-frozen)) ERR_UPGRADE_FROZEN)
+    (asserts! (get is-approved governance-info) ERR_QUORUM_NOT_REACHED)
+    (asserts! (> stacks-block-height (get voting-ends-at governance-info)) ERR_VOTING_ENDED)
     (asserts! (>= time-elapsed required-delay) ERR_TIMELOCK_NOT_EXPIRED)
     
     (unwrap! (validate-storage-compatibility current-impl (get implementation proposal)) ERR_STORAGE_INCOMPATIBLE)
@@ -264,6 +439,7 @@
     (var-set contract-version new-version)
     
     (map-delete proposed-upgrades { proposal-id: proposal-id })
+    (map-delete proposal-governance { proposal-id: proposal-id })
     (ok new-version)
   )
 )
@@ -473,4 +649,9 @@
     map-count: u4,
     is-compatible: true
   }
+)
+
+(map-set authorized-signers
+  { signer: CONTRACT_OWNER }
+  { is-active: true, added-at: stacks-block-height }
 )

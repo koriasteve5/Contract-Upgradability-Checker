@@ -16,6 +16,9 @@ The Contract Upgradability Checker is an educational MVP that demonstrates how t
 - ❄️ **Emergency Freeze**: Admin can permanently freeze upgrades if needed
 - 📈 **Gas Prediction**: Estimates costs for proposed upgrades
 - 🔍 **Impact Simulation**: Preview upgrade effects before execution
+- 🗳️ **Multi-Signature Governance**: Decentralized upgrade approval with voting quorum
+- 👥 **Signer Management**: Dynamic addition/removal of authorized governance participants
+- 🕐 **Voting Periods**: Time-bounded voting windows for proposal consideration
 
 ## 🛠️ Usage
 
@@ -37,7 +40,7 @@ The Contract Upgradability Checker is an educational MVP that demonstrates how t
 )
 ```
 
-#### 💡 Propose Upgrade
+#### 💡 Propose Upgrade (by authorized signer)
 ```clarity
 (contract-call? .contract-upgradability-checker propose-upgrade
   'SP1234567890.new-implementation
@@ -46,7 +49,13 @@ The Contract Upgradability Checker is an educational MVP that demonstrates how t
 )
 ```
 
-#### ⚡ Execute Upgrade (after timelock)
+#### 🗳️ Vote on Proposal
+```clarity
+(contract-call? .contract-upgradability-checker vote-on-proposal u1 true)  ;; vote for
+(contract-call? .contract-upgradability-checker vote-on-proposal u1 false) ;; vote against
+```
+
+#### ⚡ Execute Upgrade (after governance approval + timelock)
 ```clarity
 (contract-call? .contract-upgradability-checker execute-upgrade u1)
 ```
@@ -86,6 +95,21 @@ The Contract Upgradability Checker is an educational MVP that demonstrates how t
 (contract-call? .contract-upgradability-checker set-upgrade-delay u288)  ;; ~2 days
 ```
 
+#### 🗳️ Governance Configuration
+```clarity
+;; Set required votes for approval
+(contract-call? .contract-upgradability-checker set-governance-threshold u5)
+
+;; Set voting period duration (in blocks)
+(contract-call? .contract-upgradability-checker set-voting-period u2016)  ;; ~14 days
+
+;; Add authorized signer
+(contract-call? .contract-upgradability-checker add-signer 'SP1234567890.trusted-party)
+
+;; Remove signer
+(contract-call? .contract-upgradability-checker remove-signer 'SP1234567890.old-signer)
+```
+
 #### 🚨 Emergency Functions
 ```clarity
 ;; Freeze all upgrades permanently
@@ -93,6 +117,23 @@ The Contract Upgradability Checker is an educational MVP that demonstrates how t
 
 ;; Rollback to previous version
 (contract-call? .contract-upgradability-checker rollback-to-version u2)
+```
+
+### 🔍 Governance Queries
+
+#### 📊 Check Governance Status
+```clarity
+;; Get current threshold
+(contract-call? .contract-upgradability-checker get-governance-threshold)
+
+;; Check if address is authorized signer
+(contract-call? .contract-upgradability-checker is-authorized-signer 'SP1234567890.signer)
+
+;; Get proposal governance info
+(contract-call? .contract-upgradability-checker get-proposal-governance u1)
+
+;; Check vote status
+(contract-call? .contract-upgradability-checker get-vote u1 'SP1234567890.voter)
 ```
 
 ## 🧪 Testing
@@ -122,6 +163,11 @@ npm run test:integration
 | 1007 | `ERR_TIMELOCK_NOT_EXPIRED` | 🕐 Timelock period still active |
 | 1008 | `ERR_INVALID_SELECTOR` | 🎯 Function selector is invalid |
 | 1009 | `ERR_STORAGE_INCOMPATIBLE` | 💾 Storage layouts are incompatible |
+| 1010 | `ERR_ALREADY_VOTED` | 🗳️ Signer has already voted on this proposal |
+| 1011 | `ERR_VOTING_ENDED` | ⏰ Voting period has expired |
+| 1012 | `ERR_INSUFFICIENT_SIGNERS` | 👥 Not enough authorized signers |
+| 1013 | `ERR_QUORUM_NOT_REACHED` | 📊 Required vote threshold not met |
+| 1014 | `ERR_INVALID_SIGNER` | 🚫 Address is not an authorized signer |
 
 ## 🎓 Learning Concepts
 
@@ -134,14 +180,18 @@ This contract demonstrates:
 - **🔍 Function Compatibility**: Ensuring interface consistency across versions
 - **📈 Version Control**: Complete audit trail of contract evolution
 - **🚨 Emergency Controls**: Administrative safeguards and circuit breakers
+- **🗳️ Decentralized Governance**: Multi-signature approval processes for upgrades
+- **👥 Permissioned Voting**: Dynamic signer management and quorum-based decisions
+- **🕐 Time-bounded Voting**: Secure voting windows with expiration mechanisms
 
 ## 🏗️ Architecture
 
-The system consists of three main components:
+The system consists of four main components:
 
 1. **📦 Proxy Layer**: Manages delegation to current implementation
 2. **🔍 Validation Engine**: Ensures upgrade safety and compatibility
 3. **📊 Registry System**: Tracks implementations, versions, and metadata
+4. **🗳️ Governance Layer**: Decentralized multi-signature approval system with voting
 
 ## 🚀 Deployment
 
