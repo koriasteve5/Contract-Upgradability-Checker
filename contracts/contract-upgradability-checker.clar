@@ -87,6 +87,19 @@
 
 (define-data-var next-proposal-id uint u1)
 (define-data-var total-signers uint u1)
+(define-data-var next-audit-id uint u1)
+
+(define-map audit-events
+  { audit-id: uint }
+  {
+    event-type: (string-ascii 30),
+    actor: principal,
+    timestamp: uint,
+    proposal-id: uint,
+    details: (string-ascii 500),
+    block-height: uint
+  }
+)
 
 (define-read-only (get-current-implementation)
   (ok (var-get current-implementation))
@@ -118,6 +131,14 @@
 
 (define-read-only (get-total-signers)
   (ok (var-get total-signers))
+)
+
+(define-read-only (get-audit-event (audit-id uint))
+  (ok (map-get? audit-events { audit-id: audit-id }))
+)
+
+(define-read-only (get-next-audit-id)
+  (ok (var-get next-audit-id))
 )
 
 (define-read-only (is-authorized-signer (signer principal))
@@ -331,16 +352,17 @@
     (governance-info (unwrap! (map-get? proposal-governance { proposal-id: proposal-id }) ERR_UPGRADE_NOT_PROPOSED))
     (existing-vote (map-get? proposal-votes { proposal-id: proposal-id, voter: tx-sender }))
     (signer-info (unwrap! (map-get? authorized-signers { signer: tx-sender }) ERR_INVALID_SIGNER))
+    (vote-direction (if vote-for "FOR" "AGAINST"))
   )
     (asserts! (get is-active signer-info) ERR_INVALID_SIGNER)
     (asserts! (is-none existing-vote) ERR_ALREADY_VOTED)
     (asserts! (<= stacks-block-height (get voting-ends-at governance-info)) ERR_VOTING_ENDED)
-    
+
     (map-set proposal-votes
       { proposal-id: proposal-id, voter: tx-sender }
       { vote-type: vote-for, voted-at: stacks-block-height }
     )
-    
+
     (let (
       (new-votes-for (if vote-for (+ (get votes-for governance-info) u1) (get votes-for governance-info)))
       (new-votes-against (if vote-for (get votes-against governance-info) (+ (get votes-against governance-info) u1)))
@@ -357,13 +379,14 @@
           total-signers: (get total-signers governance-info)
         }
       )
-      
+
+      (log-audit-event "VOTE_CAST" proposal-id vote-direction)
       (ok { approved: is-now-approved, votes-for: new-votes-for, votes-against: new-votes-against })
     )
   )
 )
 
-(define-public (propose-upgrade 
+(define-public (propose-upgrade
   (new-implementation principal)
   (storage-layout-hash (buff 32))
   (function-selectors (list 20 (string-ascii 50)))
@@ -378,7 +401,7 @@
     (asserts! (not (var-get is-frozen)) ERR_UPGRADE_FROZEN)
     (asserts! (not (is-eq new-implementation current-impl)) ERR_SAME_IMPLEMENTATION)
     (asserts! (> current-signers u0) ERR_INSUFFICIENT_SIGNERS)
-    
+
     (map-set proposed-upgrades
       { proposal-id: proposal-id }
       {
@@ -390,7 +413,7 @@
         function-selectors: function-selectors
       }
     )
-    
+
     (map-set proposal-governance
       { proposal-id: proposal-id }
       {
@@ -401,8 +424,9 @@
         total-signers: current-signers
       }
     )
-    
+
     (var-set next-proposal-id (+ proposal-id u1))
+    (log-audit-event "PROPOSAL_CREATED" proposal-id "Upgrade proposal initiated")
     (ok proposal-id)
   )
 )
@@ -422,9 +446,9 @@
     (asserts! (get is-approved governance-info) ERR_QUORUM_NOT_REACHED)
     (asserts! (> stacks-block-height (get voting-ends-at governance-info)) ERR_VOTING_ENDED)
     (asserts! (>= time-elapsed required-delay) ERR_TIMELOCK_NOT_EXPIRED)
-    
+
     (unwrap! (validate-storage-compatibility current-impl (get implementation proposal)) ERR_STORAGE_INCOMPATIBLE)
-    
+
     (map-set implementation-history
       { version: new-version }
       {
@@ -434,12 +458,13 @@
         storage-layout-hash: (get storage-layout-hash proposal)
       }
     )
-    
+
     (var-set current-implementation (get implementation proposal))
     (var-set contract-version new-version)
-    
+
     (map-delete proposed-upgrades { proposal-id: proposal-id })
     (map-delete proposal-governance { proposal-id: proposal-id })
+    (log-audit-event "UPGRADE_EXECUTED" proposal-id "Upgrade successfully activated")
     (ok new-version)
   )
 )
@@ -450,6 +475,7 @@
   )
     (asserts! (is-eq tx-sender (var-get upgrade-admin)) ERR_UNAUTHORIZED)
     (map-delete proposed-upgrades { proposal-id: proposal-id })
+    (log-audit-event "PROPOSAL_CANCELLED" proposal-id "Upgrade proposal cancelled")
     (ok true)
   )
 )
@@ -474,6 +500,26 @@
     (current-impl (var-get current-implementation))
   )
     (unwrap-panic (check-function-compatibility current-impl current-impl selector))
+  )
+)
+
+(define-private (log-audit-event (event-type (string-ascii 30)) (proposal-id uint) (details (string-ascii 500)))
+  (let (
+    (audit-id (var-get next-audit-id))
+  )
+    (map-set audit-events
+      { audit-id: audit-id }
+      {
+        event-type: event-type,
+        actor: tx-sender,
+        timestamp: stacks-block-height,
+        proposal-id: proposal-id,
+        details: details,
+        block-height: stacks-block-height
+      }
+    )
+    (var-set next-audit-id (+ audit-id u1))
+    audit-id
   )
 )
 
@@ -629,6 +675,14 @@
       risk-assessment: (if (> version-diff u3) u3 u1)
     })
   )
+)
+
+(define-read-only (get-audit-trail (start-id uint) (end-id uint))
+  (ok (map fetch-audit-event (list start-id (+ start-id u1) (+ start-id u2) (+ start-id u3) (+ start-id u4))))
+)
+
+(define-private (fetch-audit-event (audit-id uint))
+  (map-get? audit-events { audit-id: audit-id })
 )
 
 (map-set implementation-history
