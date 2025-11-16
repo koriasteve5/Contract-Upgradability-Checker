@@ -709,3 +709,43 @@
   { signer: CONTRACT_OWNER }
   { is-active: true, added-at: stacks-block-height }
 )
+
+(define-data-var maintenance-start uint u0)
+(define-data-var maintenance-end uint u0)
+
+(define-read-only (get-maintenance-window)
+  (ok { start: (var-get maintenance-start), end: (var-get maintenance-end) })
+)
+
+(define-read-only (is-in-maintenance-window)
+  (let (
+    (start (var-get maintenance-start))
+    (end (var-get maintenance-end))
+    (height stacks-block-height)
+  )
+    (ok (and (> end u0) (>= height start) (<= height end)))
+  )
+)
+
+(define-public (set-maintenance-window (start uint) (end uint))
+  (begin
+    (asserts! (is-eq tx-sender (var-get upgrade-admin)) ERR_UNAUTHORIZED)
+    (asserts! (< start end) ERR_INVALID_VERSION)
+    (var-set maintenance-start start)
+    (var-set maintenance-end end)
+    (ok true)
+  )
+)
+
+(define-public (refresh-freeze-status)
+  (let (
+    (start (var-get maintenance-start))
+    (end (var-get maintenance-end))
+    (height stacks-block-height)
+    (in-window (and (> end u0) (>= height start) (<= height end)))
+  )
+    (asserts! (is-eq tx-sender (var-get upgrade-admin)) ERR_UNAUTHORIZED)
+    (var-set is-frozen in-window)
+    (ok in-window)
+  )
+)
