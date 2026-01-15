@@ -14,6 +14,8 @@
 (define-constant ERR_INSUFFICIENT_SIGNERS (err u1012))
 (define-constant ERR_QUORUM_NOT_REACHED (err u1013))
 (define-constant ERR_INVALID_SIGNER (err u1014))
+(define-constant ERR_DELEGATION_NOT_FOUND (err u1015))
+(define-constant ERR_INVALID_DELEGATION (err u1016))
 
 (define-data-var current-implementation principal CONTRACT_OWNER)
 (define-data-var upgrade-admin principal CONTRACT_OWNER)
@@ -72,6 +74,11 @@
 (define-map proposal-votes
   { proposal-id: uint, voter: principal }
   { vote-type: bool, voted-at: uint }
+)
+
+(define-map voting-delegations
+  { delegator: principal }
+  { delegatee: principal, created-at: uint }
 )
 
 (define-map proposal-governance
@@ -747,5 +754,65 @@
     (asserts! (is-eq tx-sender (var-get upgrade-admin)) ERR_UNAUTHORIZED)
     (var-set is-frozen in-window)
     (ok in-window)
+  )
+)
+
+(define-public (set-delegation (delegatee principal))
+  (begin
+    (asserts! (not (is-eq tx-sender delegatee)) ERR_INVALID_DELEGATION)
+    (map-set voting-delegations
+      { delegator: tx-sender }
+      { delegatee: delegatee, created-at: stacks-block-height }
+    )
+    (ok true)
+  )
+)
+
+(define-public (revoke-delegation)
+  (begin
+    (map-delete voting-delegations { delegator: tx-sender })
+    (ok true)
+  )
+)
+
+(define-public (cast-proxy-vote (proposal-id uint) (vote-for bool) (delegator principal))
+  (let (
+    (delegation (unwrap! (map-get? voting-delegations { delegator: delegator }) ERR_DELEGATION_NOT_FOUND))
+    (proposal (unwrap! (map-get? proposed-upgrades { proposal-id: proposal-id }) ERR_UPGRADE_NOT_PROPOSED))
+    (governance-info (unwrap! (map-get? proposal-governance { proposal-id: proposal-id }) ERR_UPGRADE_NOT_PROPOSED))
+    (existing-vote (map-get? proposal-votes { proposal-id: proposal-id, voter: delegator }))
+    (signer-info (unwrap! (map-get? authorized-signers { signer: delegator }) ERR_INVALID_SIGNER))
+    (vote-direction (if vote-for "FOR" "AGAINST"))
+  )
+    (asserts! (is-eq (get delegatee delegation) tx-sender) ERR_UNAUTHORIZED)
+    (asserts! (get is-active signer-info) ERR_INVALID_SIGNER)
+    (asserts! (is-none existing-vote) ERR_ALREADY_VOTED)
+    (asserts! (<= stacks-block-height (get voting-ends-at governance-info)) ERR_VOTING_ENDED)
+
+    (map-set proposal-votes
+      { proposal-id: proposal-id, voter: delegator }
+      { vote-type: vote-for, voted-at: stacks-block-height }
+    )
+
+    (let (
+      (new-votes-for (if vote-for (+ (get votes-for governance-info) u1) (get votes-for governance-info)))
+      (new-votes-against (if vote-for (get votes-against governance-info) (+ (get votes-against governance-info) u1)))
+      (threshold (var-get governance-threshold))
+      (is-now-approved (>= new-votes-for threshold))
+    )
+      (map-set proposal-governance
+        { proposal-id: proposal-id }
+        {
+          votes-for: new-votes-for,
+          votes-against: new-votes-against,
+          voting-ends-at: (get voting-ends-at governance-info),
+          is-approved: is-now-approved,
+          total-signers: (get total-signers governance-info)
+        }
+      )
+
+      (log-audit-event "PROXY_VOTE_CAST" proposal-id vote-direction)
+      (ok { approved: is-now-approved, votes-for: new-votes-for, votes-against: new-votes-against })
+    )
   )
 )
