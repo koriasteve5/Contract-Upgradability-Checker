@@ -24,6 +24,7 @@
 (define-data-var contract-version uint u1)
 (define-data-var governance-threshold uint u3)
 (define-data-var voting-period uint u1008)
+(define-data-var pending-admin (optional principal) none)
 
 (define-map proposed-upgrades
   { proposal-id: uint }
@@ -390,6 +391,29 @@
       (log-audit-event "VOTE_CAST" proposal-id vote-direction)
       (ok { approved: is-now-approved, votes-for: new-votes-for, votes-against: new-votes-against })
     )
+  )
+)
+
+(define-read-only (get-pending-admin)
+  (ok (var-get pending-admin))
+)
+
+(define-public (initiate-admin-transfer (new-admin principal))
+  (begin
+    (asserts! (is-eq tx-sender (var-get upgrade-admin)) ERR_UNAUTHORIZED)
+    (var-set pending-admin (some new-admin))
+    (ok true)
+  )
+)
+
+(define-public (accept-admin-transfer)
+  (let (
+    (pending (unwrap! (var-get pending-admin) ERR_UNAUTHORIZED))
+  )
+    (asserts! (is-eq tx-sender pending) ERR_UNAUTHORIZED)
+    (var-set upgrade-admin pending)
+    (var-set pending-admin none)
+    (ok true)
   )
 )
 
